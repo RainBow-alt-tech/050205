@@ -1,12 +1,24 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from fastapi.exceptions import RequestValidationError
 import os
+import time
+import logging
 from app.core.config import settings
 from app.core.database import init_db
 from app.core.redis import init_redis, close_redis
+from app.core.exceptions import (
+    AppError,
+    app_error_handler,
+    http_exception_handler,
+    validation_exception_handler,
+    general_exception_handler
+)
 from app.routers import auth, users, destinations, strategies, comments, social, travel_tools, admin
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -23,6 +35,42 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan
 )
+
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    start_time = time.time()
+    
+    client_ip = request.client.host if request.client else "unknown"
+    user_agent = request.headers.get("user-agent", "")
+    
+    logger.info(
+        f"[REQUEST] {request.method} {request.url.path} | "
+        f"IP: {client_ip} | "
+        f"User-Agent: {user_agent[:100]}"
+    )
+    
+    try:
+        response = await call_next(request)
+        process_time = (time.time() - start_time) * 1000
+        
+        logger.info(
+            f"[RESPONSE] {request.method} {request.url.path} | "
+            f"Status: {response.status_code} | "
+            f"Duration: {process_time:.2f}ms"
+        )
+        
+        return response
+    except Exception as e:
+        process_time = (time.time() - start_time) * 1000
+        logger.error(
+            f"[ERROR] {request.method} {request.url.path} | "
+            f"Exception: {str(e)} | "
+            f"Duration: {process_time:.2f}ms",
+            exc_info=True
+        )
+        raise
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -44,6 +92,11 @@ app.include_router(comments.router, prefix="/api")
 app.include_router(social.router, prefix="/api")
 app.include_router(travel_tools.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
+
+app.add_exception_handler(AppError, app_error_handler)
+app.add_exception_handler(HTTPException, http_exception_handler)
+app.add_exception_handler(RequestValidationError, validation_exception_handler)
+app.add_exception_handler(Exception, general_exception_handler)
 
 
 @app.get("/")
